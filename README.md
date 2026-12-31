@@ -461,7 +461,7 @@ EmailValidation.default_webhook_tolerance() # 300
 EmailValidation.status?("valid") # true
 EmailValidation.reason?("catch_all") # true
 EmailValidation.sandbox_address("no_mailbox") # "no_mailbox@sandbox.email-validation.org"
-EmailValidation.version() # "1.0.1"
+EmailValidation.version() # "1.0.2"
 ```
 
 The same lists are in `EmailValidation.Vocabulary`.

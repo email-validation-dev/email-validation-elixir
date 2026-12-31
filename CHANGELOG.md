@@ -3,6 +3,12 @@
 All notable changes to the Elixir SDK. The format follows [Keep a Changelog](https://keepachangelog.com/) and the
 package uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.2] - 2026-12-31
+
+### Security
+
+- Security fixes. Please update to 1.0.2.
+
 ## [1.0.1] - 2026-12-31
 
 ### Fixed

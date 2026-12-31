@@ -134,7 +134,7 @@ defmodule EmailValidation.Internal.Call do
     end
   end
 
-  # The answer without the headers that quote the key: they go into errors.
+  # The answer without the headers that quote the key or an address: they go into errors.
   defp without_key(client, {:ok, %Response{} = response}),
     do: {:ok, %{response | headers: kept(client, response.headers)}}
 
@@ -148,14 +148,17 @@ defmodule EmailValidation.Internal.Call do
   defp without_key(_client, other), do: other
 
   defp kept(client, headers),
-    do: Enum.reject(headers, fn {name, value} -> quotes_key?(client, to_string(name) <> "\n" <> to_string(value)) end)
+    do:
+      Enum.reject(headers, fn {name, value} -> quotes_request?(client, to_string(name) <> "\n" <> to_string(value)) end)
 
-  # Whether a text holds 12 characters of the key in a row, or a shorter key as a whole: a proxy in front of the API can
-  # repeat the request, and with it the key.
-  defp quotes_key?(client, text) do
+  # Whether a text holds 12 characters of the key in a row, a shorter key as a whole, or an address (an @, or the %40 a
+  # URL has for it): a proxy in front of the API can repeat the request, and an error's text ends in logs.
+  defp quotes_request?(client, text) do
     "Bearer " <> key = client.authorization.()
     run = min(12, byte_size(key))
-    Enum.any?(0..(byte_size(key) - run), &(:binary.match(text, binary_part(key, &1, run)) != :nomatch))
+
+    :binary.match(text, ["@", "%40"]) != :nomatch or
+      Enum.any?(0..(byte_size(key) - run), &(:binary.match(text, binary_part(key, &1, run)) != :nomatch))
   end
 
   defp keyed?(request), do: List.keymember?(request.headers, "idempotency-key", 0)
@@ -181,13 +184,13 @@ defmodule EmailValidation.Internal.Call do
 
   # --- errors ---------------------------------------------------------------------------------------------------
 
-  @doc "The error for a transport failure (no HTTP answer), without a cause that quotes the key."
+  @doc "The error for a transport failure (no HTTP answer), without a cause that quotes the key or an address."
   def connection_error(client, %Transport.Error{reason: reason} = cause) do
     # a transport of the caller's own may put its request there
     text = inspect(cause, structs: false, limit: :infinity, printable_limit: :infinity)
 
     cond do
-      not quotes_key?(client, text) -> connection_error(cause)
+      not quotes_request?(client, text) -> connection_error(cause)
       reason == :timeout -> connection_error(Transport.Error.timeout())
       true -> connection_error(Transport.Error.connection(nil))
     end
@@ -207,7 +210,7 @@ defmodule EmailValidation.Internal.Call do
     }
   end
 
-  @doc "The error for a non-2xx answer. A message or request id that quotes the key is left out."
+  @doc "The error for a non-2xx answer. A message or request id that quotes the key or an address is left out."
   def error_from(client, %Response{status: status} = response) do
     headers = header_map(response.headers)
     retry_after = RetryAfter.parse(headers["retry-after"], client.clock.())
@@ -238,7 +241,7 @@ defmodule EmailValidation.Internal.Call do
     }
   end
 
-  defp own(client, text), do: if(is_binary(text) and not quotes_key?(client, text), do: text)
+  defp own(client, text), do: if(is_binary(text) and not quotes_request?(client, text), do: text)
 
   defp unexpected(status, headers),
     do: {"unexpected_response", "Unexpected HTTP #{status} from the API.", headers["x-request-id"]}
