@@ -154,6 +154,7 @@ alias EmailValidation.Bulk
   )
 
 if job.status == "completed" do
+  # by status: a known spam trap is valid too, so mail only the rows whose ev_action is "send"
   {:ok, csv} = Bulk.results(client, job.id, filter: ["valid", "catch_all"]) # the whole body as a binary
 
   client # or streamed in chunks, never whole in memory
@@ -164,6 +165,9 @@ if job.status == "completed" do
   {:ok, part} = Bulk.results(client, job.id, range: "bytes=0-1048575") # one part (answered 206)
   {:ok, bytes} = Bulk.download(client, job.id, "results.csv") # to a file; a failed call resumes
   IO.puts("#{byte_size(csv)} + #{byte_size(part)} bytes, #{bytes} in results.csv")
+else
+  # failed, cancelled or expired; or still ready: it could not start, e.g. insufficient_credits
+  raise "job #{job.id}: #{job.status} (#{job.error_code || "-"})"
 end
 ```
 
@@ -457,7 +461,7 @@ EmailValidation.default_webhook_tolerance() # 300
 EmailValidation.status?("valid") # true
 EmailValidation.reason?("catch_all") # true
 EmailValidation.sandbox_address("no_mailbox") # "no_mailbox@sandbox.email-validation.org"
-EmailValidation.version() # "1.0.0"
+EmailValidation.version() # "1.0.1"
 ```
 
 The same lists are in `EmailValidation.Vocabulary`.

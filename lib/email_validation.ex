@@ -114,7 +114,7 @@ defmodule EmailValidation do
 
   # --- constants ------------------------------------------------------------------------------------------------
 
-  @doc "The SDK version, `\"1.0.0\"`."
+  @doc "The SDK version, `\"1.0.1\"`."
   @spec version() :: String.t()
   defdelegate version(), to: Client
 

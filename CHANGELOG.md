@@ -3,6 +3,13 @@
 All notable changes to the Elixir SDK. The format follows [Keep a Changelog](https://keepachangelog.com/) and the
 package uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-31
+
+### Fixed
+
+- The README's bulk example raises an error when the job did not complete; before, it ended without a word. Only the
+  version number changes in the code.
+
 ## [1.0.0] - 2026-12-28
 
 First release, with the same behaviour as the other official SDKs for retries, timeouts, errors, bulk transfers and

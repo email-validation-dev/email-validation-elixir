@@ -28,7 +28,7 @@ defmodule EmailValidation.Client do
   milliseconds raises `ArgumentError`.
   """
 
-  @version "1.0.0"
+  @version "1.0.1"
 
   @default_base_url "https://api.email-validation.org"
   @default_timeout 30_000

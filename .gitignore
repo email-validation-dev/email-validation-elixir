@@ -1,3 +1,9 @@
-_build/
-deps/
-*.tar
+# Build output and local tooling state (never commit these)
+/_build/
+/deps/
+/doc/
+/cover/
+/tmp/
+/*.ez
+/email_validation_sdk-*.tar
+erl_crash.dump

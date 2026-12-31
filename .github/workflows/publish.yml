@@ -1,6 +1,7 @@
 # Publishes this package to Hex when a version tag is pushed. There is no key anywhere: Hex trusts this one workflow of
-# this one repository ("Workload identity") and gives it a credential for this run alone. Every action is pinned to a
-# commit.
+# this one repository ("Workload identities") and gives it a token for this run and this package alone. Every action is
+# pinned to a commit, and what builds the package has a known hash. It is built in a job of its own, which can ask for no
+# token: a build runs the code of its tools.
 name: publish
 
 on:
@@ -11,30 +12,144 @@ on:
 
 permissions: {}
 
+# bash with pipefail: a run ends when any part of a line fails
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: publish
   cancel-in-progress: false
 
 jobs:
-  hex:
+  build:
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
+    # its own packages of Erlang 27 and Elixir 1.18 are the ones the two tools below are made for
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
-    environment: release
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          otp-version: '28'
-          elixir-version: '1.19'
-      - name: The tag is the package's version
-        run: grep -qxF "  @version \"${GITHUB_REF_NAME#v}\"" mix.exs
+      - name: Erlang, Elixir and Hex
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends elixir
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/hex.ez" https://builds.hex.pm/installs/1.18.0/hex-2.8.0-otp-27.ez
+          echo "cd545ce7080629cebe6c8a55876d3a47589339b714dc065a291ab195f182940d  $RUNNER_TEMP/hex.ez" | sha256sum -c
+          mix archive.install --force "$RUNNER_TEMP/hex.ez"
+      # an Elixir package has its own mix.exs; Gleam packs its own; an Erlang one is packed by what its app file says
       - name: Build
-        run: mix hex.build
+        run: |
+          if [ -f gleam.toml ]; then
+            curl -sSfL --retry 3 -o "$RUNNER_TEMP/gleam.tar.gz" https://github.com/gleam-lang/gleam/releases/download/v1.19.2/gleam-v1.19.2-x86_64-unknown-linux-musl.tar.gz
+            echo "2ba2afb66ca9f6dcc01a4a6e9169b6942963bad6483bec9571ddc078cfe6f41f  $RUNNER_TEMP/gleam.tar.gz" | sha256sum -c
+            tar -xzf "$RUNNER_TEMP/gleam.tar.gz" -C "$RUNNER_TEMP" gleam
+            "$RUNNER_TEMP/gleam" export hex-tarball
+            # it builds with what manifest.toml names, by version and hash, and would write down anything else it took
+            git diff --exit-code manifest.toml
+            mv build/*.tar package.tar
+            exit
+          fi
+          if [ ! -f mix.exs ]; then
+            cat > mix.exs <<'EOF'
+          defmodule Package.MixProject do
+            use Mix.Project
+
+            def project do
+              [file] = Path.wildcard("src/*.app.src")
+              {:ok, [{:application, app, about}]} = :file.consult(file)
+
+              [
+                app: app,
+                version: to_string(about[:vsn]),
+                language: :erlang,
+                description: to_string(about[:description]),
+                deps: [],
+                package: [
+                  build_tools: ["rebar3"],
+                  licenses: Enum.map(about[:licenses], &to_string/1),
+                  links: Map.new(about[:links], fn {name, url} -> {to_string(name), to_string(url)} end),
+                  files: ~w(src README.md CHANGELOG.md LICENSE)
+                ]
+              ]
+            end
+          end
+          EOF
+          fi
+          mix hex.build --output package.tar
+      # the package on Hex is compared with this
+      - name: The file's hash
+        run: sha256sum package.tar | sed 's/^/file sha256 /'
+      - name: The tag is the package's version
+        run: test "$GITHUB_REF_NAME" = "v$(tar -xOf package.tar metadata.config | sed -nE 's/^\{<<"version">>, ?<<"([^"]+)".*/\1/p')"
+      # kept for a week: a person uploads the first version, and it is this very file
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: package.tar
+          if-no-files-found: error
+          retention-days: 7
+  hex:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+      # no program but the runner's own: the token is asked for only when there is something to send
       - name: Publish
-        run: mix hex.publish package --yes
+        run: |
+          api=https://hex.pm/api
+          agent="user-agent: publish.yml (+https://github.com/$GITHUB_REPOSITORY)"
+          version="${GITHUB_REF_NAME#v}"
+          name="$(tar -xOf package.tar metadata.config | sed -nE 's/^\{<<"name">>, ?<<"([^"]+)".*/\1/p')"
+          [[ "$name" =~ ^[a-z][a-z0-9_]+$ ]] || { echo '::error::the package names no package'; exit 1; }
+          status() { curl -sS --retry 3 -o /dev/null -w '%{http_code}' -H "$agent" -H 'accept: application/json' "$api/$1"; }
+
+          package="$(status "packages/$name")"
+          if [ "$package" = 404 ]; then
+            echo "::notice::Hex has no $name yet. A person uploads its first version: this run's file, package.tar."
+            exit 0
+          fi
+          [ "$package" = 200 ] || { echo "::error::Hex answers $package for $name"; exit 1; }
+          release="$(status "packages/$name/releases/$version")"
+          if [ "$release" = 200 ]; then
+            echo "::notice::Hex has $name $version already: nothing to send."
+            exit 0
+          fi
+          [ "$release" = 404 ] || { echo "::error::Hex answers $release for $name $version"; exit 1; }
+
+          # what is secret goes to curl through its input, never through its arguments
+          proof="$(printf 'header = "authorization: Bearer %s"\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
+            curl -sSf --retry 3 --config - "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=hexpm" | jq -er .value)"
+          echo "::add-mask::$proof"
+          answer="$(printf '%s' "$proof" | curl -sS -H "$agent" -H 'accept: application/json' \
+            --data-urlencode 'grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer' \
+            --data-urlencode "scope=package:hexpm/$name" --data-urlencode assertion@- "$api/oauth/token")"
+          token="$(jq -r '.access_token // empty' <<< "$answer")"
+          if [ -z "$token" ]; then
+            jq -r '"::error::Hex gives this workflow no token (Settings, Workload identities): \(.error // "") \(.error_description // .message // "")"' <<< "$answer"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          code="$(printf 'header = "authorization: Bearer %s"\n' "$token" |
+            curl -sS --config - -o answer.json -w '%{http_code}' -H "$agent" -H 'accept: application/json' \
+              -H 'content-type: application/octet-stream' --data-binary @package.tar "$api/packages/$name/releases?replace=false")"
+          said="$(jq -r '[.status, .message, (.errors // empty | tostring), .html_url] | map(select(. != null and . != "")) | join(" ")' answer.json || true)"
+          case "$code" in
+            2??) ;;
+            *) echo "::error::Hex refuses $name $version ($code): $said"; exit 1 ;;
+          esac
+          if [ "$(jq -r '.status // empty' answer.json)" = staged ]; then
+            echo "::error::Hex holds $name $version back until a person approves it: $said. Turn Staged publishing off in the package's settings."
+            exit 1
+          fi
+          echo "Published $name $version"
